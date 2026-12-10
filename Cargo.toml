@@ -1,0 +1,25 @@
+[package]
+name = "graphe"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.86"
+license = "MIT"
+description = "Marquee-flavoured markdown: markdown source in, a rich event stream and a style-cascaded document model out. Renderer-free."
+keywords = ["markdown", "rich-text", "parsing"]
+categories = ["parser-implementations", "text-processing"]
+
+[features]
+default = ["reduce"]
+# Events → `BuiltRuns`: the style cascade that flattens a document into
+# positioned-run-ready data. Off for parse-only consumers that key
+# styling off the event stream itself (e.g. an HTML emitter).
+reduce = ["dep:agalma", "dep:zygos"]
+
+[dependencies]
+pulldown-cmark = { version = "0.13", default-features = false }
+# The style vocabulary the cascade resolves: `RichTextStyleSheet`,
+# `StyleDelta` / `ResolvedStyle`, the `LengthSpec` model, `css_color`,
+# and the shaper-facing `TextStyle`.
+agalma = { version = "0.2", optional = true }
+# The `Color` type a resolved style carries.
+zygos = { version = "0.5.1", optional = true, default-features = false }
