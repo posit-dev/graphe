@@ -1,0 +1,51 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0]
+
+Initial release. Marquee-flavoured markdown as a standalone,
+renderer-free crate, extracted from hephaestus's `src/text/rich/`:
+markdown source in, a rich event stream out, plus an optional style
+cascade. Modelled on the R package
+[marquee](https://marquee.r-lib.org).
+
+### Added
+
+- **`parse` → `Vec<RichEvent>`.** Standard CommonMark via
+  pulldown-cmark (strikethrough, superscript, subscript and math
+  enabled) plus the marquee extensions: `:::class … :::` fenced divs
+  (a line-based pre-pass) and `{selector body}` inline spans (a
+  per-`Text`-payload post-pass). `_x_` is underline and `*x*` is
+  italic; raw HTML passes through as literal text. Parsing never
+  fails — a malformed construct degrades to the characters that spell
+  it: an unrecognised selector head renders as `{`-plus-prose, an
+  unclosed span replays its head as text, a stray `:::` line is body
+  text, and an unclosed `:::` fence closes at end of input. Lines
+  inside a fenced code block are never div fences.
+- **Selectors.** `.name` looks up a style-sheet class and falls back
+  to a CSS colour keyword, `#RRGGBB` / `#RGB` is a hex colour literal,
+  `.17` is an absolute size in points, and `#name` is an id-namespace
+  sheet lookup. Span heads are one token; `\{` / `{{` escape to
+  literal braces.
+- **`reduce` feature (default).** `reduce(events, sheet, base)`
+  cascades a `RichTextStyleSheet` over the event stream and flattens
+  the document into `BuiltRuns`: one string plus byte-ranged side
+  tables (inline runs with fully resolved styles, baseline shifts,
+  links, block boundaries, image objects), lengths in points — the IR
+  a glyph-shaping layout pass consumes. Tight vs loose list items are
+  distinguished per CommonMark, bullets cycle by unordered nesting
+  depth, and a paragraph holding nothing but an image becomes the
+  image's block box. With `--no-default-features` the crate depends on
+  pulldown-cmark alone for parse-only consumers (e.g. an HTML emitter
+  keying styling off the event stream).
+- **Vocabulary re-exports.** The style vocabulary the cascade resolves
+  (`RichTextStyleSheet`, `StyleDelta` / `ResolvedStyle`, the
+  `LengthSpec` model, `css_color`, `TextStyle`) comes from agalma and
+  the `Color` a resolved style carries from zygos; graphe re-exports
+  them so consumers name one crate.

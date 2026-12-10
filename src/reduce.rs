@@ -450,7 +450,7 @@ impl Reducer {
             }
             RichEvent::InlineMath(t) | RichEvent::DisplayMath(t) => {
                 self.ensure_item_body_open(sheet);
-                // v1 renders math as literal text — no shaper yet.
+                // Math renders as its source text — there is no equation shaper.
                 self.push_text(t);
             }
             RichEvent::Image { dest } => {
@@ -784,7 +784,7 @@ impl Reducer {
                 ..StyleDelta::empty()
             },
             Selector::Size(size_pt) => StyleDelta {
-                size: Some(pt(*size_pt as f64)),
+                size: Some(pt(*size_pt)),
                 ..StyleDelta::empty()
             },
             // An id the sheet doesn't define carries no style — the
@@ -831,7 +831,15 @@ impl Reducer {
         // frame we still return a coherent result — this can happen
         // in tests that feed hand-rolled streams. In production the
         // parser guarantees matched pairs.
-        while self.block_stack.pop().is_some() {}
+        while let Some(frame) = self.block_stack.pop() {
+            let end = self.text.len();
+            self.blocks.push(Block {
+                range: frame.start..end,
+                kind: frame.kind,
+                depth: frame.depth,
+                style: frame.style,
+            });
+        }
         while self.style_stack.len() > 1 {
             self.pop_style();
         }
@@ -1423,6 +1431,20 @@ mod tests {
         let r = reduce_ok("first\nsecond");
         assert_eq!(r.text, "first second");
         assert_eq!(r.inline.len(), 1, "got {:?}", r.inline);
+    }
+
+    #[test]
+    fn unclosed_blocks_are_flushed_as_blocks_at_finish() {
+        // Hand-rolled stream with no ParagraphEnd: the block must
+        // still land in `blocks` rather than vanish.
+        let events = vec![
+            RichEvent::ParagraphStart,
+            RichEvent::Text("dangling".to_string()),
+        ];
+        let r = reduce(&events, &RichTextStyleSheet::new(), &base_style());
+        assert_eq!(r.blocks.len(), 1);
+        assert!(matches!(r.blocks[0].kind, BlockKind::Paragraph));
+        assert_eq!(r.blocks[0].range, 0..8);
     }
 
     #[test]

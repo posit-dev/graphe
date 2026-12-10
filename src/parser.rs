@@ -57,7 +57,7 @@ pub enum Selector {
     /// literal, applied as text colour.
     HexColor([u8; 3]),
     /// `.<number>` (e.g. `.17`) — numeric size in points.
-    Size(f32),
+    Size(f64),
     /// `#name` where `name` isn't a hex colour — a style-sheet lookup
     /// in the id namespace. The payload keeps the leading `#`, so id
     /// and class entries can share one map without colliding.
@@ -313,10 +313,15 @@ enum DivChunk {
 /// Unbalanced fences degrade rather than fail: a bare `:::` with no
 /// open div is body text, and any div still open at end of input is
 /// closed there.
+///
+/// Lines inside a fenced code block (``` ``` ``` or `~~~`) are never
+/// div fences — a `:::` there is code, not markup.
 fn split_divs(source: &str) -> Vec<DivChunk> {
     let mut out: Vec<DivChunk> = Vec::new();
     let mut current = String::new();
     let mut depth: usize = 0;
+    // Active code fence: (fence char, run length that closes it).
+    let mut code_fence: Option<(u8, usize)> = None;
     let mut line_start: usize = 0;
     let bytes = source.as_bytes();
     let mut i = 0;
@@ -324,7 +329,24 @@ fn split_divs(source: &str) -> Vec<DivChunk> {
         let at_eol = i == source.len() || bytes[i] == b'\n';
         if at_eol {
             let line = &source[line_start..i];
-            let mut classified = classify_line(line);
+            let mut classified = match code_fence {
+                // Inside a code block only the closing fence matters,
+                // and it stays body text either way.
+                Some((fc, close_len)) => {
+                    if is_code_fence_close(line, fc, close_len) {
+                        code_fence = None;
+                    }
+                    DivLine::Body
+                }
+                None => {
+                    if let Some(open) = code_fence_open(line) {
+                        code_fence = Some(open);
+                        DivLine::Body
+                    } else {
+                        classify_line(line)
+                    }
+                }
+            };
             if matches!(classified, DivLine::Close) && depth == 0 {
                 classified = DivLine::Body;
             }
@@ -391,6 +413,33 @@ fn classify_line(line: &str) -> DivLine {
         return DivLine::Open(class.to_string());
     }
     DivLine::Body
+}
+
+/// The opening fence on a code-fence line, as `(fence char, run
+/// length)`, or `None` when the line opens no code block.
+fn code_fence_open(line: &str) -> Option<(u8, usize)> {
+    let trimmed = line.trim_start();
+    let bytes = trimmed.as_bytes();
+    for fc in *b"`~" {
+        let run = bytes.iter().take_while(|&&b| b == fc).count();
+        if run >= 3 {
+            // CommonMark forbids a backtick in a backtick fence's info
+            // string; such a line opens no code block.
+            if fc == b'`' && trimmed[run..].contains('`') {
+                return None;
+            }
+            return Some((fc, run));
+        }
+    }
+    None
+}
+
+/// Whether `line` closes a code fence opened as `(fc, close_len)`:
+/// a run of the same char at least as long, and nothing else.
+fn is_code_fence_close(line: &str, fc: u8, close_len: usize) -> bool {
+    let trimmed = line.trim_start();
+    let run = trimmed.bytes().take_while(|&b| b == fc).count();
+    run >= close_len && trimmed[run..].trim().is_empty()
 }
 
 fn translate_event(
@@ -699,7 +748,7 @@ fn classify_selector(token: &str) -> Option<Selector> {
         // `.17` → numeric size; `.red` → class / colour name.
         // A dotted numeric literal has all-ASCII-digit characters.
         if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.') {
-            if let Ok(v) = rest.parse::<f32>() {
+            if let Ok(v) = rest.parse::<f64>() {
                 return Some(Selector::Size(v));
             }
         }
@@ -1179,6 +1228,45 @@ mod tests {
                 selector: Selector::HashName(n)
             } if n == "#note"
         ));
+    }
+
+    #[test]
+    fn div_fence_inside_code_block_is_literal() {
+        // A `:::` line inside a fenced code block is code, not markup.
+        let ev = parse_ok("```\n:::note\n```\n");
+        assert_eq!(
+            ev,
+            vec![
+                RichEvent::CodeBlockStart { lang: None },
+                RichEvent::Text(":::note\n".to_string()),
+                RichEvent::CodeBlockEnd,
+            ]
+        );
+    }
+
+    #[test]
+    fn div_close_inside_code_block_does_not_close_the_div() {
+        let ev = parse_ok(":::note\n```\nsome :::\n```\nbody\n:::");
+        // The code block stays whole and the real closing fence ends
+        // the div.
+        assert_eq!(
+            ev.iter().filter(|e| matches!(e, RichEvent::DivEnd)).count(),
+            1
+        );
+        let code = ev
+            .iter()
+            .find_map(|e| match e {
+                RichEvent::Text(t) if t.contains(":::") => Some(t.as_str()),
+                _ => None,
+            })
+            .expect("code body");
+        assert_eq!(code, "some :::\n");
+    }
+
+    #[test]
+    fn tilde_fence_also_shields_div_markers() {
+        let ev = parse_ok("~~~\n:::note\n~~~");
+        assert!(!ev.iter().any(|e| matches!(e, RichEvent::DivStart { .. })));
     }
 
     #[test]
