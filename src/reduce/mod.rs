@@ -1,6 +1,6 @@
 //! Reduce a [`RichEvent`] stream to flat styled ranges.
 //!
-//! The reducer drives a [`Cascade`](cascade::Cascade) over the events
+//! The reducer drives a `Cascade` (see `cascade`) over the events
 //! and emits one `(byte_range_in_output_text, resolved_delta)` tuple
 //! per contiguous run of text sharing the same active style. Baseline
 //! shifts collect into a parallel `Vec<(byte_range, em_shift)>` —

@@ -1,6 +1,6 @@
 //! Reduce a [`RichEvent`] stream to an HTML fragment styled by the sheet.
 //!
-//! The HTML backend walks the same cascade as [`crate::reduce`], so the
+//! The HTML backend walks the same cascade as [`mod@crate::reduce`], so the
 //! fragment honours the [`RichTextStyleSheet`] exactly: resolved sizes,
 //! weights, colours, box spacing, bullets — not just the selector names.
 //! Where the flat reducer flattens structure into byte ranges, this

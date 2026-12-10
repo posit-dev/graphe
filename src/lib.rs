@@ -24,7 +24,7 @@
 //!   stream and flattens the document into one string plus byte-ranged
 //!   side tables ([`BuiltRuns`]), lengths already in points. This is
 //!   the IR a glyph-shaping layout pass consumes.
-//! - **HTML fragment** (`reduce` feature) — [`reduce_html`] runs the
+//! - **HTML fragment** (`reduce` feature) — [`mod@reduce_html`] runs the
 //!   same cascade but preserves structure as nested elements, emitting
 //!   an HTML fragment whose classes resolve against a caller-shared
 //!   [`StyleRegistry`]. One registry serves many fragments (table

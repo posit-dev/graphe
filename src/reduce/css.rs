@@ -1,6 +1,6 @@
 //! Turn resolved styles into CSS and deduplicate the rules.
 //!
-//! [`style_to_css`] maps a [`ResolvedStyle`] — lengths already in
+//! `style_to_css` maps a [`ResolvedStyle`] — lengths already in
 //! points — onto CSS declarations (CSS understands `pt`, so values
 //! move verbatim). [`StyleRegistry`] interns the resulting rule
 //! bodies under generated class names so that many fragments reduced
