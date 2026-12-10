@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.0]
+## [0.1.0] - 2026-12-10
 
 Initial release. Marquee-flavoured markdown as a standalone,
 renderer-free crate, extracted from hephaestus's `src/text/rich/`:
