@@ -15,11 +15,21 @@ package [marquee](https://marquee.r-lib.org).
    per-`Text`-payload post-pass for `{selector body}` inline spans.
    Parsing never fails: malformed constructs degrade to the characters
    that spell them.
-2. **`src/reduce.rs`** (`reduce` feature, on by default) — events →
+2. **`src/reduce/`** (`reduce` feature, on by default) — events →
    `BuiltRuns`: one flattened `String` plus byte-ranged side tables
    (inline runs, baseline shifts, links, blocks, image objects), every
    style fully resolved against a `RichTextStyleSheet`, lengths in
-   points. This is the IR a glyph-shaping layout pass consumes.
+   points. This is the IR a glyph-shaping layout pass consumes. The
+   cascade machinery (style/block/list stacks, tight-loose detection,
+   marker generation) lives in `src/reduce/cascade.rs`, shared by both
+   backends; `src/reduce/css.rs` turns resolved styles into CSS.
+3. **`src/reduce_html.rs`** (`reduce` feature) — events → HTML
+   fragment, same cascade, structure preserved as nested elements.
+   Styles decouple into a caller-shared `StyleRegistry` (one per
+   table, one CSS rule per distinct resolved style); colours resolve
+   against a caller-supplied palette, lengths emit as `pt`. Markers
+   are explicit `<span class="marker">` spans; math is source text;
+   `broken_image` and dash patterns degrade per the module docs.
 
 The style vocabulary the cascade resolves (`RichTextStyleSheet`,
 `StyleDelta` / `ResolvedStyle`, the `LengthSpec` model, `css_color`,
@@ -32,11 +42,10 @@ re-exports them (`graphe::length` / `sheet` / `style`, `css_color`,
 ## Consumers
 
 - **hephaestus** (`../hephaestus`) — depends on the default feature
-  set; `src/text/rich/mod.rs` re-exports `graphe::parser` /
-  `graphe::reduce` as `text::rich::parser` / `text::rich::reduce`, and
-  its shape/draw stages consume `BuiltRuns`. The sibling checkout is a
-  path dependency until graphe is published — a hephaestus release
-  needs graphe on crates.io first.
+  set from crates.io; `src/text/rich/mod.rs` re-exports
+  `graphe::parser` / `graphe::reduce` as `text::rich::parser` /
+  `text::rich::reduce`, and its shape/draw stages consume `BuiltRuns`.
+  The sibling checkout is for developing the two together.
 - **ggsql** (`../ggsql`) — the HTML table writer consumes the
   `RichEvent` stream directly (structure preserved, styling via CSS
   classes), parse-only.

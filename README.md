@@ -10,6 +10,7 @@ Marquee-flavoured markdown as a standalone, renderer-free crate: markdown source
 
 - **Events** — `parse` turns source into a `RichEvent` stream: matched block and inline start/end pairs plus leaf events. A consumer that keeps the document's structure (an HTML emitter mapping `{.note x}` to `<span class="note">`, say) works at this level and needs no style vocabulary. Build with `--no-default-features` and the crate depends on pulldown-cmark alone.
 - **Reduced document** (`reduce` feature, on by default) — `reduce` cascades a `RichTextStyleSheet` over the event stream and flattens the document into `BuiltRuns`: one string plus byte-ranged side tables (inline runs with fully resolved styles, baseline shifts, links, block boundaries, image objects), lengths in points. This is the IR a glyph-shaping layout pass consumes.
+- **HTML fragment** (`reduce` feature) — `reduce_html` runs the same cascade but preserves structure as nested HTML elements whose generated classes accumulate in a caller-shared `StyleRegistry`: one registry serves many fragments (table cells), each distinct resolved style costing exactly one CSS rule. Colours resolve against a caller-supplied palette; lengths emit as `pt`, matching the shaping output exactly.
 
 ```rust
 let events = graphe::parse("{.red hello} **world**");
@@ -37,7 +38,7 @@ The style vocabulary the cascade resolves (`RichTextStyleSheet`, `StyleDelta` / 
 
 | Feature | Effect |
 |---|---|
-| `reduce` *(default)* | The style cascade: events → `BuiltRuns`. Off for parse-only consumers that key styling off the event stream itself. Adds `agalma` + `zygos`. |
+| `reduce` *(default)* | The style cascade and its two backends: events → `BuiltRuns` (for shaping) and events → HTML + deduplicated CSS (`reduce_html`). Off for parse-only consumers that key styling off the event stream itself. Adds `agalma` + `zygos`. |
 
 ## Consumers
 

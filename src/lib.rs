@@ -24,17 +24,28 @@
 //!   stream and flattens the document into one string plus byte-ranged
 //!   side tables ([`BuiltRuns`]), lengths already in points. This is
 //!   the IR a glyph-shaping layout pass consumes.
+//! - **HTML fragment** (`reduce` feature) — [`reduce_html`] runs the
+//!   same cascade but preserves structure as nested elements, emitting
+//!   an HTML fragment whose classes resolve against a caller-shared
+//!   [`StyleRegistry`]. One registry serves many fragments (table
+//!   cells), so each distinct style costs one CSS rule.
 
 pub mod parser;
 #[cfg(feature = "reduce")]
 pub mod reduce;
+#[cfg(feature = "reduce")]
+pub mod reduce_html;
 
 pub use parser::{parse, RichEvent, Selector};
 
 #[cfg(feature = "reduce")]
+pub use reduce::css::StyleRegistry;
+#[cfg(feature = "reduce")]
 pub use reduce::{
     reduce, BaselineRun, Block, BlockKind, BuiltRuns, InlineObject, InlineRun, LinkRun,
 };
+#[cfg(feature = "reduce")]
+pub use reduce_html::reduce_html;
 
 // Re-exported so a consumer of the reduced model names one crate for
 // the vocabulary `reduce` resolves against.

@@ -2,3 +2,6 @@
 .claude/
 PLAN.md
 .vscode/
+
+# Output of `cargo run --example html`
+examples/graphe-example.html

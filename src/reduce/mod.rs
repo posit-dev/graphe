@@ -1,12 +1,11 @@
 //! Reduce a [`RichEvent`] stream to flat styled ranges.
 //!
-//! The reducer walks events, maintains a stack of active
-//! [`StyleDelta`]s (top of stack = deepest span), and emits one
-//! `(byte_range_in_output_text, resolved_delta)` tuple per contiguous
-//! run of text sharing the same active style. Baseline shifts collect
-//! into a parallel `Vec<(byte_range, em_shift)>` — parley has no
-//! `StyleProperty::BaselineShift`, so we hold it separately and
-//! apply it as a per-glyph-run y-offset when drawing.
+//! The reducer drives a [`Cascade`](cascade::Cascade) over the events
+//! and emits one `(byte_range_in_output_text, resolved_delta)` tuple
+//! per contiguous run of text sharing the same active style. Baseline
+//! shifts collect into a parallel `Vec<(byte_range, em_shift)>` —
+//! parley has no `StyleProperty::BaselineShift`, so we hold it
+//! separately and apply it as a per-glyph-run y-offset when drawing.
 //!
 //! The reducer is **inline-only** in this pass: it flattens all block
 //! containers (paragraph, blockquote, list, item, heading, code block,
@@ -18,12 +17,14 @@
 
 use std::ops::Range;
 
-use crate::css_color;
-use crate::length::pt;
-use crate::parser::{RichEvent, Selector};
+use crate::parser::RichEvent;
 use crate::sheet::RichTextStyleSheet;
-use crate::style::{ResolvedStyle, StyleDelta};
-use agalma::palette::ThemeColor;
+use crate::style::ResolvedStyle;
+
+pub(crate) mod cascade;
+pub mod css;
+
+use cascade::{block_image_events, heading_key, Cascade, ClosedBlock, OBJECT_PLACEHOLDER};
 
 // ─── Output types ──────────────────────────────────────────────────────────
 
@@ -190,60 +191,7 @@ pub enum BlockKind {
 /// / pops one stack frame and, for text nodes, appends to the output
 /// string plus one `InlineRun` (coalesced when the resolved delta
 /// hasn't changed since the previous run).
-/// Zero-width space: what an image tag leaves in the text so its
-/// object has a byte position to hang on. Invisible in every font and
-/// a line-break opportunity, so a run of images can wrap between them.
-pub(crate) const OBJECT_PLACEHOLDER: &str = "\u{200b}";
-
-/// Which events belong to a paragraph whose whole content is one
-/// image — both the `ParagraphStart` and the `Image` itself, so the
-/// paragraph can take the `img` style and the object knows it is a
-/// block.
-///
-/// This is marquee's rule: an image tag is a span like any other
-/// until it is the only thing in its paragraph, at which point it
-/// becomes the paragraph's box.
-fn block_image_events(events: &[RichEvent]) -> Vec<bool> {
-    let mut out = vec![false; events.len()];
-    for (i, e) in events.iter().enumerate() {
-        if !matches!(e, RichEvent::ParagraphStart) {
-            continue;
-        }
-        let mut image: Option<usize> = None;
-        let mut lone = true;
-        let mut end = None;
-        for (j, inner) in events.iter().enumerate().skip(i + 1) {
-            match inner {
-                RichEvent::ParagraphEnd => {
-                    end = Some(j);
-                    break;
-                }
-                RichEvent::Image { .. } if image.is_none() => image = Some(j),
-                // Whitespace around the tag is what a source file
-                // looks like; anything else makes the image inline.
-                RichEvent::Text(t) if t.trim().is_empty() => {}
-                _ => {
-                    lone = false;
-                    break;
-                }
-            }
-        }
-        if let (true, Some(j), Some(_)) = (lone, image, end) {
-            out[i] = true;
-            out[j] = true;
-        }
-    }
-    out
-}
-
 pub fn reduce(events: &[RichEvent], sheet: &RichTextStyleSheet, base: &ResolvedStyle) -> BuiltRuns {
-    // The document root is the caller's base style with the sheet's
-    // `base` selector applied, so a sheet can set run-wide line height
-    // or tracking without every block repeating it.
-    let root = match sheet.get("base") {
-        Some(d) => base.apply(d, base, base.size_pt),
-        None => base.clone(),
-    };
     let mut r = Reducer {
         text: String::new(),
         inline: Vec::new(),
@@ -251,16 +199,7 @@ pub fn reduce(events: &[RichEvent], sheet: &RichTextStyleSheet, base: &ResolvedS
         links: Vec::new(),
         blocks: Vec::new(),
         objects: Vec::new(),
-        base_size_pt: base.size_pt,
-        style_stack: vec![StyleFrame {
-            style: root,
-            baseline_start: None,
-            link: None,
-        }],
-        block_stack: Vec::new(),
-        list_stack: Vec::new(),
-        item_body_pending: false,
-        synthetic_paragraph_open: false,
+        cascade: Cascade::new(sheet, base),
     };
     let block_images = block_image_events(events);
     for (i, e) in events.iter().enumerate() {
@@ -269,7 +208,8 @@ pub fn reduce(events: &[RichEvent], sheet: &RichTextStyleSheet, base: &ResolvedS
     r.finish()
 }
 
-/// Reduction state — one instance per reduction.
+/// Reduction state — one instance per reduction. Marks passed to the
+/// cascade are byte offsets into `text`.
 struct Reducer {
     text: String,
     inline: Vec<InlineRun>,
@@ -277,71 +217,7 @@ struct Reducer {
     links: Vec<LinkRun>,
     blocks: Vec<Block>,
     objects: Vec<InlineObject>,
-    /// The run's base font size — what `Rem` lengths measure against.
-    base_size_pt: f64,
-    /// Cascade stack, root at index 0 and the deepest span on top.
-    style_stack: Vec<StyleFrame>,
-    /// Stack of open blocks (paragraph, heading, blockquote, item,
-    /// code block, div). Each frame remembers the start offset and
-    /// the delta at open-time.
-    block_stack: Vec<BlockFrame>,
-    /// Stack of active lists — records ordered/start plus the running
-    /// item ordinal so nested lists number independently.
-    list_stack: Vec<ListFrame>,
-    /// True between an `ItemStart` and the item's body opening.
-    ///
-    /// **Tight vs loose detection.** CommonMark distinguishes tight
-    /// lists (items with no blank lines) from loose lists (any blank
-    /// line inside an item). pulldown-cmark surfaces the distinction:
-    /// loose items get an explicit `ParagraphStart` wrapping their
-    /// content; tight items get bare `Text`. We wait to see the first
-    /// content-carrying event after `ItemStart` — a `ParagraphStart`
-    /// means loose (body styled as `paragraph`, with its
-    /// `margin.bottom`), anything else means tight (body styled as
-    /// `list_item_body`, no default margin).
-    item_body_pending: bool,
-    /// True while a synthetic Paragraph body (opened for a tight
-    /// list item by [`Reducer::ensure_item_body_open`]) sits on the
-    /// block stack. Cleared when a nested container start or
-    /// `ItemEnd` closes it.
-    synthetic_paragraph_open: bool,
-}
-
-/// One frame on the block stack.
-struct BlockFrame {
-    /// Byte offset in the output text where this block begins.
-    start: usize,
-    kind: BlockKind,
-    /// Depth of the block-container stack when this block opened
-    /// (0 for top-level).
-    depth: usize,
-    /// Resolved style captured at open-time. Used verbatim on
-    /// [`Block::style`] so the layout pass reads the same style
-    /// regardless of what child spans nested inside later.
-    style: ResolvedStyle,
-}
-
-/// One frame on the cascade stack.
-struct StyleFrame {
-    /// The resolved style in effect while this frame is on the stack.
-    style: ResolvedStyle,
-    /// Byte offset where this frame's baseline shift began, when the
-    /// frame changed the shift relative to its parent.
-    baseline_start: Option<usize>,
-    /// Destination and start offset when this frame is a link.
-    link: Option<(usize, String)>,
-}
-
-/// One list container's running state.
-struct ListFrame {
-    /// The number of the next item to open. Ordered lists start from
-    /// the parser's `start` value; unordered lists count from 1 so
-    /// nested ordering is deterministic even though the ordinals are
-    /// usually ignored (unordered items render bullets).
-    next_ordinal: u64,
-    /// `true` for ordered lists (`1. 2. 3.` numbering) — drives
-    /// marker generation at [`Reducer::consume`]'s `ItemStart` arm.
-    ordered: bool,
+    cascade: Cascade,
 }
 
 impl Reducer {
@@ -355,21 +231,20 @@ impl Reducer {
                 // wrap their content in an explicit paragraph). Use
                 // the `paragraph` class so this paragraph picks up
                 // paragraph's default margin.bottom.
-                self.item_body_pending = false;
+                self.cascade.note_paragraph_start();
                 // A paragraph holding nothing but an image is that
                 // image's box: it takes the `img` style on top of its
                 // own, so `align` and padding on the sheet's `img`
                 // entry position the picture.
                 self.open_block(BlockKind::Paragraph, sheet, "paragraph");
                 if block_image {
-                    self.overlay_block_class("img", sheet);
+                    self.cascade.overlay_block_class("img", sheet);
                 }
             }
             RichEvent::ParagraphEnd => self.close_block(),
             RichEvent::HeadingStart { level } => {
                 self.commit_pending_item_body(sheet, true);
-                let key = heading_key(*level);
-                self.open_block(BlockKind::Heading(*level), sheet, key);
+                self.open_block(BlockKind::Heading(*level), sheet, heading_key(*level));
             }
             RichEvent::HeadingEnd { .. } => self.close_block(),
             RichEvent::BlockQuoteStart => {
@@ -379,8 +254,10 @@ impl Reducer {
             RichEvent::BlockQuoteEnd => self.close_block(),
             RichEvent::ListStart { ordered, start } => self.on_list_start(*ordered, *start, sheet),
             RichEvent::ListEnd => {
-                self.close_block();
-                self.list_stack.pop();
+                let m = self.text.len();
+                if let Some(closed) = self.cascade.on_list_end(m) {
+                    self.record_block(closed);
+                }
             }
             RichEvent::ItemStart => self.on_item_start(sheet),
             RichEvent::ItemEnd => {
@@ -427,13 +304,13 @@ impl Reducer {
             RichEvent::SubscriptEnd => self.pop_inline(),
             RichEvent::LinkStart { dest } => {
                 self.push_inline("link", sheet);
-                let start = self.text.len();
-                if let Some(frame) = self.style_stack.last_mut() {
-                    frame.link = Some((start, dest.clone()));
-                }
+                self.cascade.set_link(self.text.len(), dest.clone());
             }
             RichEvent::LinkEnd => self.pop_inline(),
-            RichEvent::SpanStart { selector } => self.push_selector(selector, sheet),
+            RichEvent::SpanStart { selector } => {
+                let m = self.text.len();
+                self.cascade.push_selector(selector, sheet, m);
+            }
             RichEvent::SpanEnd => self.pop_inline(),
 
             // ── Leaves ──
@@ -459,11 +336,11 @@ impl Reducer {
                 // styled by `code`. The zero-width space gives the
                 // object a byte position without inking anything.
                 self.push_inline("img", sheet);
-                let placeholder_style = self.resolve_class("broken_image", sheet);
+                let placeholder_style = self.cascade.resolve_class("broken_image", sheet);
                 self.objects.push(InlineObject {
                     index: self.text.len(),
                     dest: dest.clone(),
-                    style: self.top().clone(),
+                    style: self.cascade.top().clone(),
                     block: block_image,
                     placeholder_style,
                 });
@@ -481,65 +358,57 @@ impl Reducer {
         }
     }
 
-    /// Open a list container. Nested lists sit inside a ListItem's
-    /// content flow, so the top/bottom margin that separates a list
-    /// from surrounding prose would read as a spurious gap; zero it.
-    fn on_list_start(&mut self, ordered: bool, start: u64, sheet: &RichTextStyleSheet) {
-        self.commit_pending_item_body(sheet, true);
-        let nested = !self.list_stack.is_empty();
-        self.list_stack.push(ListFrame {
-            next_ordinal: start,
-            ordered,
-        });
-        self.open_block(
-            BlockKind::List { ordered, start },
-            sheet,
-            if ordered { "list_ordered" } else { "list" },
-        );
-        if nested {
-            if let Some(frame) = self.block_stack.last_mut() {
-                frame.style.margin_pt[0] = 0.0;
-                frame.style.margin_pt[2] = 0.0;
-            }
+    /// Open a block, inserting a paragraph break first for the kinds
+    /// that carry text so parley's line breaker treats them as
+    /// separate paragraphs. No leading blank line on the first block.
+    fn open_block(&mut self, kind: BlockKind, sheet: &RichTextStyleSheet, class_key: &str) {
+        if matches!(
+            kind,
+            BlockKind::Paragraph
+                | BlockKind::Heading(_)
+                | BlockKind::ListItem { .. }
+                | BlockKind::CodeBlock { .. }
+        ) {
+            self.push_paragraph_break();
+        }
+        let m = self.text.len();
+        self.cascade.open_block(kind, sheet, class_key, m);
+    }
+
+    fn close_block(&mut self) {
+        let m = self.text.len();
+        if let Some(closed) = self.cascade.close_block(m) {
+            self.record_block(closed);
         }
     }
 
-    /// Open a list item as a *container*. Its body paragraph opens
-    /// later, once we've seen enough events to know whether the item
-    /// is tight (bare `Text` → `list_item_body`) or loose (an
-    /// explicit `ParagraphStart` → `paragraph`, with its margin).
-    /// That matches CommonMark's tight/loose semantics without
-    /// pre-committing to a style.
+    fn record_block(&mut self, closed: ClosedBlock) {
+        self.blocks.push(Block {
+            range: closed.start..closed.end,
+            kind: closed.kind,
+            depth: closed.depth,
+            style: closed.style,
+        });
+    }
+
+    fn on_list_start(&mut self, ordered: bool, start: u64, sheet: &RichTextStyleSheet) {
+        self.commit_pending_item_body(sheet, true);
+        let m = self.text.len();
+        self.cascade.on_list_start(ordered, start, sheet, m);
+    }
+
     fn on_item_start(&mut self, sheet: &RichTextStyleSheet) {
-        let (ordinal, ordered) = self
-            .list_stack
-            .last_mut()
-            .map(|f| {
-                let n = f.next_ordinal;
-                f.next_ordinal += 1;
-                (n, f.ordered)
-            })
-            .unwrap_or((1, false));
-        // Bullets cycle on consecutive *unordered* nesting: an `ol`
-        // between two `ul`s restarts the bullet set, matching marquee.
-        let bullet_depth = self
-            .list_stack
-            .iter()
-            .rev()
-            .take_while(|f| !f.ordered)
-            .count()
-            .saturating_sub(1);
-        let marker = compute_marker(sheet, ordered, ordinal, bullet_depth);
-        self.open_block(BlockKind::ListItem { ordinal, marker }, sheet, "list_item");
-        self.item_body_pending = true;
+        self.push_paragraph_break();
+        let m = self.text.len();
+        self.cascade.on_item_start(sheet, m);
     }
 
     /// Close a code block, dropping the trailing newline pulldown
     /// emits before the closing fence. Left in place it would make
     /// parley shape an empty last line, which reads as a blank row.
     fn on_code_block_end(&mut self) {
-        if let Some(frame) = self.block_stack.last() {
-            if self.text.len() > frame.start && self.text.ends_with('\n') {
+        if let Some(start) = self.cascade.open_block_start() {
+            if self.text.len() > start && self.text.ends_with('\n') {
                 self.text.pop();
                 // Trim any InlineRun that ended at the popped byte so
                 // parley doesn't see a range past the new text end.
@@ -562,11 +431,11 @@ impl Reducer {
     fn on_rule(&mut self, sheet: &RichTextStyleSheet) {
         self.commit_pending_item_body(sheet, true);
         let start = self.text.len();
-        let style = self.resolve_class("hr", sheet);
+        let style = self.cascade.resolve_class("hr", sheet);
         self.blocks.push(Block {
             range: start..start,
             kind: BlockKind::Rule,
-            depth: self.container_depth(),
+            depth: self.cascade.container_depth(),
             style,
         });
         self.push_paragraph_break();
@@ -577,10 +446,10 @@ impl Reducer {
     /// event after an `ItemStart` decides "this item is tight" and
     /// creates the `list_item_body` paragraph on the fly.
     fn ensure_item_body_open(&mut self, sheet: &RichTextStyleSheet) {
-        if self.item_body_pending {
-            self.item_body_pending = false;
-            self.open_block(BlockKind::Paragraph, sheet, "list_item_body");
-            self.synthetic_paragraph_open = true;
+        if self.cascade.item_body_pending() {
+            self.push_paragraph_break();
+            let m = self.text.len();
+            self.cascade.open_item_body(sheet, m);
         }
     }
 
@@ -590,100 +459,18 @@ impl Reducer {
     /// its marker. If a synthetic body is already open, close it.
     /// No-op when neither state applies.
     fn commit_pending_item_body(&mut self, sheet: &RichTextStyleSheet, close_synthetic: bool) {
-        if self.item_body_pending {
-            self.item_body_pending = false;
-            self.open_block(BlockKind::Paragraph, sheet, "list_item_body");
-            self.close_block();
-        } else if close_synthetic && self.synthetic_paragraph_open {
-            self.close_block();
-            self.synthetic_paragraph_open = false;
-        }
-    }
-
-    fn open_block(&mut self, kind: BlockKind, sheet: &RichTextStyleSheet, class_key: &str) {
-        // Between two top-level blocks that both carry text, insert
-        // a paragraph break so parley's line breaker treats them as
-        // separate paragraphs. We only insert between blocks that
-        // have already emitted text — no leading blank line on the
-        // first block.
-        if matches!(
-            kind,
-            BlockKind::Paragraph
-                | BlockKind::Heading(_)
-                | BlockKind::ListItem { .. }
-                | BlockKind::CodeBlock { .. }
-        ) {
+        if self.cascade.item_body_pending() {
             self.push_paragraph_break();
+            let m = self.text.len();
+            if let Some(closed) = self.cascade.open_and_close_item_body(sheet, m) {
+                self.record_block(closed);
+            }
+        } else if close_synthetic && self.cascade.synthetic_open() {
+            let m = self.text.len();
+            if let Some(closed) = self.cascade.close_synthetic(m) {
+                self.record_block(closed);
+            }
         }
-        let start = self.text.len();
-        let style = self.resolve_class(class_key, sheet);
-        let depth = self.container_depth();
-        // The block paints its own box, so the cascade its content
-        // inherits carries only the glyph-level fields — otherwise a
-        // descendant span would repaint the background and border.
-        self.push_style(style.for_inline());
-        self.block_stack.push(BlockFrame {
-            start,
-            kind,
-            depth,
-            style,
-        });
-    }
-
-    /// Cascade `key`'s delta onto the block currently open, and onto
-    /// the cascade its content inherits. Used for a block image,
-    /// where marquee gives the paragraph the image element's style.
-    fn overlay_block_class(&mut self, key: &str, sheet: &RichTextStyleSheet) {
-        let Some(delta) = self.lookup_class(key, sheet) else {
-            return;
-        };
-        let n = self.style_stack.len();
-        let base_size = self.base_size_pt;
-        if let Some(frame) = self.block_stack.last_mut() {
-            let grandparent = &self.style_stack[n.saturating_sub(2)].style;
-            frame.style = frame.style.apply(&delta, grandparent, base_size);
-        }
-        let inherited = self
-            .block_stack
-            .last()
-            .map(|frame| frame.style.for_inline());
-        if let (Some(inherited), Some(frame)) = (inherited, self.style_stack.last_mut()) {
-            frame.style = inherited;
-        }
-    }
-
-    fn close_block(&mut self) {
-        // Pop the cascade frame first (LIFO). block_stack and
-        // style_stack were pushed in the same order, so they stay
-        // balanced.
-        self.pop_style();
-        if let Some(frame) = self.block_stack.pop() {
-            let end = self.text.len();
-            self.blocks.push(Block {
-                range: frame.start..end,
-                kind: frame.kind,
-                depth: frame.depth,
-                style: frame.style,
-            });
-        }
-    }
-
-    /// Container-depth = how many BlockQuote / Div / List /
-    /// ListItem frames are currently open. Used so layout can push
-    /// the right indent for nested containers.
-    fn container_depth(&self) -> usize {
-        self.block_stack
-            .iter()
-            .filter(|f| {
-                matches!(
-                    f.kind,
-                    BlockKind::BlockQuote
-                        | BlockKind::List { .. }
-                        | BlockKind::ListItem { .. }
-                        | BlockKind::Div { .. }
-                )
-            })
-            .count()
     }
 
     fn push_paragraph_break(&mut self) {
@@ -697,108 +484,25 @@ impl Reducer {
     }
 
     fn push_inline(&mut self, key: &str, sheet: &RichTextStyleSheet) {
-        let style = self.resolve_class(key, sheet);
-        self.push_style(style);
+        let m = self.text.len();
+        self.cascade.push_inline(key, sheet, m);
     }
 
     fn pop_inline(&mut self) {
-        self.pop_style();
-    }
-
-    /// The style currently in effect — top of the cascade stack.
-    fn top(&self) -> &ResolvedStyle {
-        &self.style_stack.last().expect("cascade root").style
-    }
-
-    /// Cascade `delta` onto the current top of stack and push the
-    /// result. The frame opens a baseline range whenever it moves the
-    /// accumulated shift, so `sup` / `sub` and any span that sets
-    /// `baseline` all produce draw-time offsets.
-    fn push_resolved(&mut self, delta: &StyleDelta) {
-        let n = self.style_stack.len();
-        let parent = &self.style_stack[n - 1].style;
-        let grandparent = &self.style_stack[n.saturating_sub(2)].style;
-        let style = parent.apply(delta, grandparent, self.base_size_pt);
-        self.push_style(style);
-    }
-
-    fn push_style(&mut self, style: ResolvedStyle) {
-        let baseline_start =
-            (style.baseline_pt != self.top().baseline_pt).then_some(self.text.len());
-        self.style_stack.push(StyleFrame {
-            style,
-            baseline_start,
-            link: None,
-        });
-    }
-
-    fn pop_style(&mut self) {
-        // Never pop the root frame — an unbalanced event stream would
-        // otherwise leave the cascade empty.
-        if self.style_stack.len() <= 1 {
-            return;
+        let m = self.text.len();
+        let popped = self.cascade.pop_style(m);
+        if let Some((start, shift_pt)) = popped.baseline {
+            self.baseline_shifts.push(BaselineRun {
+                range: start..m,
+                shift_pt,
+            });
         }
-        let frame = self.style_stack.pop().expect("non-root frame");
-        if let Some(start) = frame.baseline_start {
-            let end = self.text.len();
-            if end > start {
-                self.baseline_shifts.push(BaselineRun {
-                    range: start..end,
-                    shift_pt: frame.style.baseline_pt,
-                });
-            }
+        if let Some((start, dest)) = popped.link {
+            self.links.push(LinkRun {
+                range: start..m,
+                dest,
+            });
         }
-        if let Some((start, dest)) = frame.link {
-            let end = self.text.len();
-            if end > start {
-                self.links.push(LinkRun {
-                    range: start..end,
-                    dest,
-                });
-            }
-        }
-    }
-
-    /// Resolve a sheet selector against the current cascade top.
-    fn resolve_class(&self, key: &str, sheet: &RichTextStyleSheet) -> ResolvedStyle {
-        let n = self.style_stack.len();
-        let parent = &self.style_stack[n - 1].style;
-        let grandparent = &self.style_stack[n.saturating_sub(2)].style;
-        match sheet.get(key) {
-            Some(d) => parent.apply(d, grandparent, self.base_size_pt),
-            None => parent.clone(),
-        }
-    }
-
-    fn push_selector(&mut self, sel: &Selector, sheet: &RichTextStyleSheet) {
-        let delta = match sel {
-            Selector::Class(name) => self.lookup_class(name, sheet).unwrap_or_else(|| {
-                // Fall back to CSS colour keyword.
-                css_color(name).map_or_else(StyleDelta::empty, |[r, g, b]| StyleDelta {
-                    color: Some(ThemeColor::Fixed(rgb8_to_color(r, g, b))),
-                    ..StyleDelta::empty()
-                })
-            }),
-            Selector::HexColor([r, g, b]) => StyleDelta {
-                color: Some(ThemeColor::Fixed(rgb8_to_color(*r, *g, *b))),
-                ..StyleDelta::empty()
-            },
-            Selector::Size(size_pt) => StyleDelta {
-                size: Some(pt(*size_pt)),
-                ..StyleDelta::empty()
-            },
-            // An id the sheet doesn't define carries no style — the
-            // span's content still renders, matching the unknown-class
-            // fallback.
-            Selector::HashName(name) => self
-                .lookup_class(name, sheet)
-                .unwrap_or_else(StyleDelta::empty),
-        };
-        self.push_resolved(&delta);
-    }
-
-    fn lookup_class(&self, name: &str, sheet: &RichTextStyleSheet) -> Option<StyleDelta> {
-        sheet.get(name).cloned()
     }
 
     /// Append a run of literal text at the current styled state.
@@ -813,7 +517,7 @@ impl Reducer {
         let end = self.text.len();
         // If the last run carries the same style and abuts `start`,
         // extend it rather than opening a second run.
-        let style = self.top().clone();
+        let style = self.cascade.top().clone();
         if let Some(last) = self.inline.last_mut() {
             if last.range.end == start && last.style == style {
                 last.range.end = end;
@@ -831,17 +535,24 @@ impl Reducer {
         // frame we still return a coherent result — this can happen
         // in tests that feed hand-rolled streams. In production the
         // parser guarantees matched pairs.
-        while let Some(frame) = self.block_stack.pop() {
-            let end = self.text.len();
-            self.blocks.push(Block {
-                range: frame.start..end,
-                kind: frame.kind,
-                depth: frame.depth,
-                style: frame.style,
-            });
+        let m = self.text.len();
+        let (closed, popped) = self.cascade.finish(m);
+        for c in closed {
+            self.record_block(c);
         }
-        while self.style_stack.len() > 1 {
-            self.pop_style();
+        for p in popped {
+            if let Some((start, shift_pt)) = p.baseline {
+                self.baseline_shifts.push(BaselineRun {
+                    range: start..m,
+                    shift_pt,
+                });
+            }
+            if let Some((start, dest)) = p.link {
+                self.links.push(LinkRun {
+                    range: start..m,
+                    dest,
+                });
+            }
         }
         BuiltRuns {
             text: self.text,
@@ -854,56 +565,16 @@ impl Reducer {
     }
 }
 
-/// The marker text for a list item at the given ordinal and bullet
-/// nesting depth. `None` when the sheet's `list_item.bullet` vector
-/// is empty (user opts out of markers) or when the depth's bullet is
-/// an empty string.
-fn compute_marker(
-    sheet: &RichTextStyleSheet,
-    ordered: bool,
-    ordinal: u64,
-    bullet_depth: usize,
-) -> Option<String> {
-    if ordered {
-        return Some(format!("{ordinal}."));
-    }
-    match sheet.get("list_item").and_then(|d| d.bullet.as_ref()) {
-        Some(v) if v.is_empty() => None,
-        Some(v) => {
-            let s = &v[bullet_depth % v.len()];
-            if s.is_empty() {
-                None
-            } else {
-                Some(s.clone())
-            }
-        }
-        None => Some("•".to_string()),
-    }
-}
-
-fn heading_key(level: u8) -> &'static str {
-    match level {
-        1 => "h1",
-        2 => "h2",
-        3 => "h3",
-        4 => "h4",
-        5 => "h5",
-        _ => "h6",
-    }
-}
-
-fn rgb8_to_color(r: u8, g: u8, b: u8) -> zygos::color::Color {
-    zygos::color::Color::from_rgba8(r, g, b, 255)
-}
-
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::length::{em, relative, RichMargin};
+    use crate::length::{em, pt, relative, RichMargin};
     use crate::parser::parse;
+    use crate::style::StyleDelta;
     use crate::TextStyle;
+    use agalma::palette::ThemeColor;
 
     const BASE_PT: f64 = 10.0;
 
@@ -1421,7 +1092,7 @@ mod tests {
         let div = r
             .blocks
             .iter()
-            .find(|b| matches!(&b.kind, BlockKind::Div { .. }))
+            .find(|b| matches!(b.kind, BlockKind::Div { .. }))
             .expect("div");
         assert!((div.style.padding_pt[3] - BASE_PT * 2.0).abs() < 1e-6);
     }

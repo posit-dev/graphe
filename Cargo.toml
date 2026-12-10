@@ -11,9 +11,10 @@ categories = ["parser-implementations", "text-processing"]
 
 [features]
 default = ["reduce"]
-# Events → `BuiltRuns`: the style cascade that flattens a document into
-# positioned-run-ready data. Off for parse-only consumers that key
-# styling off the event stream itself (e.g. an HTML emitter).
+# Events → styled output: the style cascade plus the two backends that
+# consume it — `reduce` (flat runs for shaping) and `reduce_html` (an
+# HTML fragment + deduplicated CSS registry). Off for parse-only
+# consumers that key styling off the event stream itself.
 reduce = ["dep:agalma", "dep:zygos"]
 
 [dependencies]

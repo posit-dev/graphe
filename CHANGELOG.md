@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`reduce_html` — markdown → HTML truthful to the stylesheet.** A
+  second reduction backend: the same cascade as `reduce`, but
+  structure preserved as nested HTML elements (`<p>`, `<ul>`, `<div>`,
+  …) carrying generated class attributes. Styles accumulate in a
+  caller-shared `StyleRegistry` that deduplicates rules across many
+  fragments — one registry per table, one CSS rule per distinct
+  resolved style, however many cells use it. Colours resolve against a
+  caller-supplied palette at registration time; lengths emit as `pt`,
+  matching the shaping output exactly. Markers are explicit
+  `<span class="marker">` elements (native list markers would ignore
+  the sheet's bullet vocabulary); math renders as source text in
+  `<span class="math">`; `broken_image` placeholders and dash patterns
+  degrade to documented approximations.
+
+### Changed
+
+- The cascade machinery in `reduce` (style stack, block stack, list
+  numbering, tight/loose list detection, marker generation) is
+  extracted into an internal `Cascade` shared by both reduction
+  backends, so the marquee-semantics decisions live in exactly one
+  place. No behaviour change: the `reduce` output is byte-identical.
+
 ## [0.1.0] - 2026-12-10
 
 Initial release. Marquee-flavoured markdown as a standalone,
