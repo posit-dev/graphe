@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-10
+
 ### Added
 
 - **`reduce_html` — markdown → HTML truthful to the stylesheet.** A
@@ -21,7 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `<span class="marker">` elements (native list markers would ignore
   the sheet's bullet vocabulary); math renders as source text in
   `<span class="math">`; `broken_image` placeholders and dash patterns
-  degrade to documented approximations.
+  degrade to documented approximations. Markers position out of flow
+  into the list's start gutter, generic font families emit unquoted,
+  corner radii round backgrounds as well as borders, and start-edge
+  borders/padding mirror under `Direction::Rtl`.
+- **`examples/html.rs`.** Renders the same markdown and sheet as
+  hephaestus's `rich_text_marquee_parity` example to a self-contained
+  HTML file (`cargo run --example html`), for side-by-side comparison
+  with the shaping backend's PNG.
 
 ### Changed
 
