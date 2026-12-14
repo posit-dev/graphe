@@ -26,6 +26,12 @@
 //! - `broken_image` placeholders have no HTML equivalent (a browser
 //!   draws its own); only the `img` selector's sizing is honoured.
 //! - `border_type` dash patterns approximate to `border-style:dashed`.
+//! - Filters map onto CSS best-effort: `blur`, `drop-shadow` and the
+//!   colour functions emit verbatim; glows and inner glows approximate
+//!   as `box-shadow`; offsets emit as `transform:translate` (ignored by
+//!   browsers on inline spans). Anything needing the SVG filter
+//!   vocabulary — matrices, transfers, and whole filter graphs —
+//!   degrades to no filter.
 
 use crate::parser::{RichEvent, Selector};
 use crate::reduce::cascade::{block_image_events, heading_key, Cascade};
@@ -847,5 +853,63 @@ mod tests {
             .expect("rtl blockquote rule");
         assert!(bq.contains("border-width:0pt 2.5pt 0pt 0pt"), "got {bq}");
         assert!(bq.contains("padding:0pt 10pt 0pt 0pt"), "got {bq}");
+    }
+
+    #[test]
+    fn block_filters_land_on_the_block_rule() {
+        use crate::filter::Filter;
+        use agalma::length::pt;
+        let mut sheet = RichTextStyleSheet::new();
+        sheet.set(
+            "code_block",
+            StyleDelta {
+                filter: Some(Filter::drop_shadow(
+                    pt(2.0),
+                    pt(3.0),
+                    pt(1.5),
+                    agalma::palette::ThemeColor::Ink,
+                )),
+                ..StyleDelta::empty()
+            },
+        );
+        let (html, css) = html_with("```\nx\n```", &sheet);
+        assert!(html.starts_with("<pre class="), "got {html}");
+        assert!(
+            css.contains("filter:drop-shadow(2pt 3pt 1.5pt #"),
+            "got {css}"
+        );
+    }
+
+    #[test]
+    fn span_filters_land_on_the_span_rule() {
+        use crate::filter::Filter;
+        use agalma::length::pt;
+        let mut sheet = RichTextStyleSheet::new();
+        sheet.set(
+            "censored",
+            StyleDelta {
+                filter: Some(Filter::blur(pt(2.0))),
+                ..StyleDelta::empty()
+            },
+        );
+        let (html, css) = html_with("{.censored secret}", &sheet);
+        assert!(html.contains("secret</span>"), "got {html}");
+        assert!(css.contains("filter:blur(2pt);"), "got {css}");
+    }
+
+    #[test]
+    fn unsupported_filters_degrade_to_no_filter() {
+        use crate::filter::{Filter, FilterPrimitive};
+        let mut sheet = RichTextStyleSheet::new();
+        sheet.set(
+            "em",
+            StyleDelta {
+                filter: Some(Filter::Single(FilterPrimitive::Tile)),
+                ..StyleDelta::empty()
+            },
+        );
+        let (_, css) = html_with("*x*", &sheet);
+        assert!(!css.contains("filter:"), "got {css}");
+        assert!(!css.contains("box-shadow:"), "got {css}");
     }
 }

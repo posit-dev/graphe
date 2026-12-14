@@ -52,6 +52,8 @@ pub use reduce_html::reduce_html;
 #[cfg(feature = "reduce")]
 pub use agalma::css::css_color;
 #[cfg(feature = "reduce")]
+pub use agalma::filter;
+#[cfg(feature = "reduce")]
 pub use agalma::rich::{length, sheet, style};
 #[cfg(feature = "reduce")]
 pub use agalma::text::TextStyle;

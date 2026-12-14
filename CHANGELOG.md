@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Filter effects in the HTML backend.** A resolved style's `filter`
+  (agalma's `Filter` vocabulary) now reaches the CSS: `blur`,
+  `drop-shadow` and the colour functions (`brightness`, `hue-rotate`,
+  …) emit as CSS `filter` functions; glows and inner glows approximate
+  as `box-shadow`; offsets emit as `transform:translate`. Primitives
+  with no CSS equivalent — color matrices, component transfers,
+  convolution, and whole filter graphs — degrade to no filter, never a
+  partial one. The `filter` module is re-exported as `graphe::filter`.
+
 ## [0.2.0] - 2026-12-10
 
 ### Added

@@ -10,6 +10,8 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+use agalma::filter::{ColorFunction, Filter, FilterPrimitive};
+use agalma::length::{Length, LengthAnchors};
 use agalma::palette::{Palette, ThemeColor};
 use zygos::color::Color;
 
@@ -238,7 +240,104 @@ pub(crate) fn style_to_css(
     if style.border_radius_pt != 0.0 && (has_border || style.background.is_some()) {
         let _ = write!(css, "border-radius:{}pt;", fmt_num(style.border_radius_pt));
     }
+    if let Some(filter) = &style.filter {
+        if let Some(decls) = filter_to_css(filter, style.size_pt, palette, backdrop) {
+            css.push_str(&decls);
+        }
+    }
     css
+}
+
+/// The CSS declarations for a filter effect, best-effort; `None` for
+/// primitives with no CSS approximation (they degrade to no filter,
+/// as the module's degrade rules document).
+///
+/// Direct mappings use the CSS `filter` functions (`blur`,
+/// `drop-shadow`, the colour functions). `DropShadowOnly` and
+/// `InnerGlow` approximate as `box-shadow` — exact for a block's box
+/// (the shadow CSS paints is the border box's, which is what a block
+/// filter means), approximate for an inline run (a shadow of the
+/// run's box fragments rather than its glyph shapes; glyph-true
+/// glows need the SVG filter vocabulary). An inner glow's `width`
+/// maps to box-shadow's spread radius (the solid reach) and
+/// `std_dev` to the blur radius. `Offset` becomes
+/// `transform:translate`, which CSS ignores on non-replaced inline
+/// boxes, so span offsets degrade in the browser. Spatial
+/// [`Length`]s resolve against the style's own font size, keeping
+/// the points-verbatim rule.
+pub(crate) fn filter_to_css(
+    filter: &Filter,
+    size_pt: f64,
+    palette: &Palette,
+    backdrop: Option<Color>,
+) -> Option<String> {
+    // Graphs degrade wholesale, never partially.
+    let Filter::Single(prim) = filter else {
+        return None;
+    };
+    let pt = |l: Length| fmt_num(l.resolve(size_pt, LengthAnchors::DEFAULT));
+    let decl = match prim {
+        FilterPrimitive::GaussianBlur { std_dev } => {
+            format!("filter:blur({}pt);", pt(*std_dev))
+        }
+        FilterPrimitive::DropShadow {
+            dx,
+            dy,
+            std_dev,
+            color,
+        } => format!(
+            "filter:drop-shadow({}pt {}pt {}pt {});",
+            pt(*dx),
+            pt(*dy),
+            pt(*std_dev),
+            color_to_css(color, palette, backdrop)
+        ),
+        FilterPrimitive::DropShadowOnly {
+            dx,
+            dy,
+            std_dev,
+            color,
+        } => format!(
+            "box-shadow:{}pt {}pt {}pt {};",
+            pt(*dx),
+            pt(*dy),
+            pt(*std_dev),
+            color_to_css(color, palette, backdrop)
+        ),
+        FilterPrimitive::Offset { dx, dy } => {
+            format!("transform:translate({}pt,{}pt);", pt(*dx), pt(*dy))
+        }
+        FilterPrimitive::InnerGlow {
+            width,
+            std_dev,
+            color,
+        } => format!(
+            "box-shadow:inset 0 0 {}pt {}pt {};",
+            pt(*std_dev),
+            pt(*width),
+            color_to_css(color, palette, backdrop)
+        ),
+        FilterPrimitive::ColorFunction(f) => format!("filter:{};", color_function_to_css(f)),
+        _ => return None,
+    };
+    Some(decl)
+}
+
+/// The CSS `filter` function for a colour function; the names and
+/// argument conventions are identical to CSS's own.
+fn color_function_to_css(f: &ColorFunction) -> String {
+    let n = |v: f32| fmt_num(f64::from(v));
+    let (name, arg) = match f {
+        ColorFunction::Brightness(v) => ("brightness", n(*v)),
+        ColorFunction::Contrast(v) => ("contrast", n(*v)),
+        ColorFunction::Grayscale(v) => ("grayscale", n(*v)),
+        ColorFunction::HueRotate(v) => ("hue-rotate", format!("{}deg", n(*v))),
+        ColorFunction::Invert(v) => ("invert", n(*v)),
+        ColorFunction::Opacity(v) => ("opacity", n(*v)),
+        ColorFunction::Saturate(v) => ("saturate", n(*v)),
+        ColorFunction::Sepia(v) => ("sepia", n(*v)),
+    };
+    format!("{name}({arg})")
 }
 
 /// Emit `font-family`. Generic family names must NOT be quoted (a
@@ -325,4 +424,109 @@ pub(crate) fn escape_html_text(s: &str) -> String {
 /// plus the quote itself.
 pub(crate) fn escape_html_attr(s: &str) -> String {
     escape_html_text(s).replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agalma::filter::FilterPrimitive;
+    use agalma::length::pt;
+    use agalma::text::TextStyle;
+
+    fn styled(filter: Filter) -> (ResolvedStyle, Palette) {
+        let mut style = ResolvedStyle::from_base(&TextStyle::new(10.0));
+        style.filter = Some(filter);
+        (style, Palette::default())
+    }
+
+    fn css_of(filter: Filter) -> String {
+        let (style, palette) = styled(filter);
+        style_to_css(&style, &palette, None)
+    }
+
+    #[test]
+    fn blur_maps_to_css_filter() {
+        let css = css_of(Filter::blur(pt(4.0)));
+        assert!(css.contains("filter:blur(4pt);"), "got {css}");
+    }
+
+    #[test]
+    fn drop_shadow_maps_to_css_filter() {
+        let css = css_of(Filter::drop_shadow(
+            pt(2.0),
+            pt(3.0),
+            pt(1.5),
+            ThemeColor::Ink,
+        ));
+        assert!(
+            css.contains("filter:drop-shadow(2pt 3pt 1.5pt #"),
+            "got {css}"
+        );
+    }
+
+    #[test]
+    fn glow_maps_to_box_shadow() {
+        let css = css_of(Filter::glow(pt(2.0), ThemeColor::Ink));
+        assert!(css.contains("box-shadow:0pt 0pt 2pt #"), "got {css}");
+        assert!(!css.contains("filter:"), "got {css}");
+    }
+
+    #[test]
+    fn offset_maps_to_transform() {
+        let css = css_of(Filter::Single(FilterPrimitive::Offset {
+            dx: pt(1.0),
+            dy: pt(-2.5),
+        }));
+        assert!(
+            css.contains("transform:translate(1pt,-2.5pt);"),
+            "got {css}"
+        );
+    }
+
+    #[test]
+    fn inner_glow_maps_to_inset_box_shadow() {
+        let css = css_of(Filter::inner_glow(pt(2.0), pt(1.0), ThemeColor::Ink));
+        // std_dev is the blur, width the solid reach (spread radius).
+        assert!(css.contains("box-shadow:inset 0 0 1pt 2pt #"), "got {css}");
+    }
+
+    #[test]
+    fn color_functions_map_verbatim() {
+        use agalma::filter::ColorFunction;
+        let css = css_of(Filter::Single(FilterPrimitive::ColorFunction(
+            ColorFunction::HueRotate(90.0),
+        )));
+        assert!(css.contains("filter:hue-rotate(90deg);"), "got {css}");
+        let css = css_of(Filter::Single(FilterPrimitive::ColorFunction(
+            ColorFunction::Brightness(0.5),
+        )));
+        assert!(css.contains("filter:brightness(0.5);"), "got {css}");
+    }
+
+    #[test]
+    fn relative_lengths_resolve_against_the_font_size() {
+        // Base is 10 pt: a 0.5em blur is 5 pt.
+        let css = css_of(Filter::blur(agalma::length::Length::Rel(0.5)));
+        assert!(css.contains("filter:blur(5pt);"), "got {css}");
+    }
+
+    #[test]
+    fn unsupported_primitives_degrade_to_nothing() {
+        let css = css_of(Filter::Single(FilterPrimitive::Tile));
+        assert!(!css.contains("filter:"), "got {css}");
+        assert!(!css.contains("box-shadow:"), "got {css}");
+        let css = css_of(Filter::Graph(agalma::filter::FilterGraph {
+            nodes: Vec::new(),
+            output: None,
+        }));
+        assert!(!css.contains("filter:"), "got {css}");
+    }
+
+    #[test]
+    fn no_filter_emits_nothing() {
+        let style = ResolvedStyle::from_base(&TextStyle::new(10.0));
+        let palette = Palette::default();
+        let css = style_to_css(&style, &palette, None);
+        assert!(!css.contains("filter:"), "got {css}");
+    }
 }

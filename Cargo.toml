@@ -22,6 +22,6 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # The style vocabulary the cascade resolves: `RichTextStyleSheet`,
 # `StyleDelta` / `ResolvedStyle`, the `LengthSpec` model, `css_color`,
 # and the shaper-facing `TextStyle`.
-agalma = { version = "0.2", optional = true }
+agalma = { version = "0.2.1", optional = true }
 # The `Color` type a resolved style carries.
 zygos = { version = "0.5.1", optional = true, default-features = false }
