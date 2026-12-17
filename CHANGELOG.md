@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Source spans.** `parse_with_spans` returns a `Parsed` — the event
+  stream plus each event's byte range in the markdown source — and
+  `reduce_with_spans` threads those ranges into the new
+  `InlineRun::source` and `Block::source` fields, so a shaped glyph or
+  block can be mapped back to the markdown that produced it. `parse`
+  and `reduce` are unchanged in behaviour; `reduce` leaves every
+  `source` empty. Code that builds an `InlineRun` or `Block` by struct
+  literal now has to supply `source`.
+
 ## [0.2.1] - 2026-12-14
 
 ### Added

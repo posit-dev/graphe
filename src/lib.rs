@@ -36,13 +36,14 @@ pub mod reduce;
 #[cfg(feature = "reduce")]
 pub mod reduce_html;
 
-pub use parser::{parse, RichEvent, Selector};
+pub use parser::{parse, parse_with_spans, Parsed, RichEvent, Selector};
 
 #[cfg(feature = "reduce")]
 pub use reduce::css::StyleRegistry;
 #[cfg(feature = "reduce")]
 pub use reduce::{
-    reduce, BaselineRun, Block, BlockKind, BuiltRuns, InlineObject, InlineRun, LinkRun,
+    reduce, reduce_with_spans, BaselineRun, Block, BlockKind, BuiltRuns, InlineObject, InlineRun,
+    LinkRun,
 };
 #[cfg(feature = "reduce")]
 pub use reduce_html::reduce_html;

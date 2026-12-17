@@ -88,6 +88,11 @@ pub struct InlineObject {
 pub struct InlineRun {
     /// Byte range into [`BuiltRuns::text`].
     pub range: Range<usize>,
+    /// Byte range into the markdown source this run's text came from —
+    /// best-effort: contiguous, but may cover markdown sigils (an
+    /// escape backslash, a span's head) when they sit inside it. Empty
+    /// when the stream was reduced without source spans.
+    pub source: Range<usize>,
     /// Resolved style — every active span's delta already cascaded in,
     /// lengths in points.
     pub style: ResolvedStyle,
@@ -126,6 +131,9 @@ pub struct BaselineRun {
 pub struct Block {
     /// Byte range in [`BuiltRuns::text`] that this block covers.
     pub range: Range<usize>,
+    /// Byte range into the markdown source, from the block's opening
+    /// event to its closing one. Empty when reduced without spans.
+    pub source: Range<usize>,
     /// What kind of block.
     pub kind: BlockKind,
     /// Depth of the block's containing div stack at the time of
@@ -191,7 +199,24 @@ pub enum BlockKind {
 /// / pops one stack frame and, for text nodes, appends to the output
 /// string plus one `InlineRun` (coalesced when the resolved delta
 /// hasn't changed since the previous run).
+///
+/// Every `source` field in the result is empty; use
+/// [`reduce_with_spans`] to map runs and blocks back to the markdown.
 pub fn reduce(events: &[RichEvent], sheet: &RichTextStyleSheet, base: &ResolvedStyle) -> BuiltRuns {
+    reduce_with_spans(events, None, sheet, base)
+}
+
+/// [`reduce`], additionally recording each run's and block's source
+/// byte range. `spans` is the parallel range vector from
+/// [`crate::parser::parse_with_spans`]; pass `None` (or use
+/// [`reduce`]) when no source is in play — every `source` field then
+/// comes out empty.
+pub fn reduce_with_spans(
+    events: &[RichEvent],
+    spans: Option<&[Range<usize>]>,
+    sheet: &RichTextStyleSheet,
+    base: &ResolvedStyle,
+) -> BuiltRuns {
     let mut r = Reducer {
         text: String::new(),
         inline: Vec::new(),
@@ -203,6 +228,8 @@ pub fn reduce(events: &[RichEvent], sheet: &RichTextStyleSheet, base: &ResolvedS
     };
     let block_images = block_image_events(events);
     for (i, e) in events.iter().enumerate() {
+        r.cascade
+            .set_source(spans.and_then(|s| s.get(i).cloned()).unwrap_or(0..0));
         r.consume(e, sheet, block_images[i]);
     }
     r.finish()
@@ -385,6 +412,7 @@ impl Reducer {
     fn record_block(&mut self, closed: ClosedBlock) {
         self.blocks.push(Block {
             range: closed.start..closed.end,
+            source: closed.source,
             kind: closed.kind,
             depth: closed.depth,
             style: closed.style,
@@ -434,6 +462,7 @@ impl Reducer {
         let style = self.cascade.resolve_class("hr", sheet);
         self.blocks.push(Block {
             range: start..start,
+            source: self.cascade.source(),
             kind: BlockKind::Rule,
             depth: self.cascade.container_depth(),
             style,
@@ -518,14 +547,19 @@ impl Reducer {
         // If the last run carries the same style and abuts `start`,
         // extend it rather than opening a second run.
         let style = self.cascade.top().clone();
+        let src = self.cascade.source();
         if let Some(last) = self.inline.last_mut() {
-            if last.range.end == start && last.style == style {
+            // Coalesce only when the merged run would still map to one
+            // contiguous source slice.
+            if last.range.end == start && last.style == style && last.source.end == src.start {
                 last.range.end = end;
+                last.source.end = src.end;
                 return;
             }
         }
         self.inline.push(InlineRun {
             range: start..end,
+            source: src,
             style,
         });
     }
@@ -1095,6 +1129,106 @@ mod tests {
             .find(|b| matches!(b.kind, BlockKind::Div { .. }))
             .expect("div");
         assert!((div.style.padding_pt[3] - BASE_PT * 2.0).abs() < 1e-6);
+    }
+
+    fn reduce_spanned(src: &str) -> BuiltRuns {
+        let parsed = crate::parser::parse_with_spans(src);
+        reduce_with_spans(
+            &parsed.events,
+            Some(&parsed.spans),
+            &RichTextStyleSheet::new(),
+            &base_style(),
+        )
+    }
+
+    #[test]
+    fn plain_reduce_leaves_every_source_empty() {
+        let r = reduce_ok("# Head\n\nsome *em* text\n\n---\n\n- item");
+        assert!(r.inline.iter().all(|run| run.source.is_empty()));
+        assert!(r.blocks.iter().all(|b| b.source.is_empty()));
+    }
+
+    #[test]
+    fn spanned_reduce_matches_plain_reduce_apart_from_sources() {
+        let src = "# Head\n\nsome *em* {.red x}\nmore\n\n> quote\n\n1. a\n2. b";
+        let mut spanned = reduce_spanned(src);
+        for run in &mut spanned.inline {
+            run.source = 0..0;
+        }
+        for b in &mut spanned.blocks {
+            b.source = 0..0;
+        }
+        assert_eq!(spanned, reduce_ok(src));
+    }
+
+    #[test]
+    fn inline_runs_map_back_to_their_source() {
+        let src = "plain *em* tail";
+        let r = reduce_spanned(src);
+        let slices: Vec<(&str, &str)> = r
+            .inline
+            .iter()
+            .map(|run| (&r.text[run.range.clone()], &src[run.source.clone()]))
+            .collect();
+        assert_eq!(
+            slices,
+            [("plain ", "plain "), ("em", "em"), (" tail", " tail")]
+        );
+    }
+
+    #[test]
+    fn runs_coalesce_across_soft_breaks_with_contiguous_source() {
+        let src = "one\ntwo";
+        let r = reduce_spanned(src);
+        assert_eq!(r.inline.len(), 1);
+        assert_eq!(r.inline[0].source, 0..src.len());
+    }
+
+    #[test]
+    fn runs_do_not_coalesce_across_a_no_op_span() {
+        // An unknown class leaves the style untouched, so plain
+        // `reduce` merges the whole line into one run. With spans the
+        // merged run couldn't map to one contiguous source slice (the
+        // span's head sits in between), so it stays split — the one
+        // place spanned and plain reduce legitimately diverge.
+        let src = "a {.unknown x} b";
+        assert_eq!(reduce_ok(src).inline.len(), 1);
+
+        let r = reduce_spanned(src);
+        let slices: Vec<&str> = r
+            .inline
+            .iter()
+            .map(|run| &src[run.source.clone()])
+            .collect();
+        assert_eq!(slices, ["a ", "x", " b"]);
+    }
+
+    #[test]
+    fn blocks_span_from_their_open_to_their_close() {
+        let src = "# Title\n\nbody text\n\n---\n";
+        let r = reduce_spanned(src);
+        let source_of = |pred: fn(&BlockKind) -> bool| {
+            let b = r.blocks.iter().find(|b| pred(&b.kind)).expect("block");
+            src[b.source.clone()].trim_end()
+        };
+        assert_eq!(source_of(|k| matches!(k, BlockKind::Heading(1))), "# Title");
+        assert_eq!(
+            source_of(|k| matches!(k, BlockKind::Paragraph)),
+            "body text"
+        );
+        assert_eq!(source_of(|k| matches!(k, BlockKind::Rule)), "---");
+    }
+
+    #[test]
+    fn div_block_source_covers_both_fences() {
+        let src = ":::note\ninside\n:::";
+        let r = reduce_spanned(src);
+        let div = r
+            .blocks
+            .iter()
+            .find(|b| matches!(b.kind, BlockKind::Div { .. }))
+            .expect("div block");
+        assert_eq!(div.source, 0..src.len());
     }
 
     #[test]

@@ -9,6 +9,8 @@
 //! flat reducer records text positions and ignored where the HTML
 //! emitter's nested elements make positions irrelevant.
 
+use std::ops::Range;
+
 use crate::css_color;
 use crate::length::pt;
 use crate::parser::{RichEvent, Selector};
@@ -29,6 +31,9 @@ pub(crate) struct ClosedBlock {
     pub start: usize,
     /// Driver-supplied mark passed to [`Cascade::close_block`].
     pub end: usize,
+    /// Source byte range from the event that opened the block to the
+    /// one that closed it. Empty when the driver sets no source spans.
+    pub source: Range<usize>,
     /// What kind of block.
     pub kind: BlockKind,
     /// Depth of the block's containing div stack at open time.
@@ -64,6 +69,8 @@ struct StyleFrame {
 struct BlockFrame {
     /// Driver-supplied mark captured when this block opened.
     start: usize,
+    /// Source byte offset of the event that opened this block.
+    source_start: usize,
     kind: BlockKind,
     /// Depth of the block-container stack when this block opened.
     depth: usize,
@@ -183,6 +190,10 @@ pub(crate) struct Cascade {
     item_body_pending: bool,
     /// True while a synthetic tight-item body paragraph sits open.
     synthetic_paragraph_open: bool,
+    /// Source byte range of the event currently being consumed, as
+    /// set by [`Cascade::set_source`] — `0..0` for a driver that
+    /// tracks no source spans. Blocks record their source from it.
+    source: Range<usize>,
 }
 
 impl Cascade {
@@ -205,7 +216,18 @@ impl Cascade {
             list_stack: Vec::new(),
             item_body_pending: false,
             synthetic_paragraph_open: false,
+            source: 0..0,
         }
+    }
+
+    /// Set the source byte range of the event about to be consumed.
+    pub(crate) fn set_source(&mut self, source: Range<usize>) {
+        self.source = source;
+    }
+
+    /// Source byte range of the event currently being consumed.
+    pub(crate) fn source(&self) -> Range<usize> {
+        self.source.clone()
     }
 
     /// The style currently in effect — top of the cascade stack.
@@ -355,6 +377,7 @@ impl Cascade {
         self.push_style(style.for_inline(), mark);
         self.block_stack.push(BlockFrame {
             start: mark,
+            source_start: self.source.start,
             kind,
             depth,
             style,
@@ -367,9 +390,11 @@ impl Cascade {
         // style_stack were pushed in the same order, so they stay
         // balanced.
         self.pop_style(mark);
+        let source_end = self.source.end;
         self.block_stack.pop().map(|frame| ClosedBlock {
             start: frame.start,
             end: mark,
+            source: frame.source_start..source_end.max(frame.source_start),
             kind: frame.kind,
             depth: frame.depth,
             style: frame.style,
@@ -531,6 +556,7 @@ impl Cascade {
             closed.push(ClosedBlock {
                 start: frame.start,
                 end: mark,
+                source: frame.source_start..self.source.end.max(frame.source_start),
                 kind: frame.kind,
                 depth: frame.depth,
                 style: frame.style,
