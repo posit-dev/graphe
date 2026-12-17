@@ -756,6 +756,17 @@ mod tests {
     }
 
     #[test]
+    fn palette_anchors_map_to_their_variants() {
+        // The anchors aren't entries in the palette's `named` map, so
+        // they must resolve to their dedicated `ThemeColor` variants
+        // rather than falling through `Named` to `ink`.
+        let r = reduce_ok("{@paper p} {@ink i} {@accent a}");
+        assert_eq!(run_for(&r, "p").style.color, Some(ThemeColor::Paper));
+        assert_eq!(run_for(&r, "i").style.color, Some(ThemeColor::Ink));
+        assert_eq!(run_for(&r, "a").style.color, Some(ThemeColor::Accent));
+    }
+
+    #[test]
     fn size_selector_sets_an_absolute_size() {
         let r = reduce_ok("{.17 x}");
         assert!((run_for(&r, "x").style.size_pt - 17.0).abs() < 1e-6);

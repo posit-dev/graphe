@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Palette-name span selector.** `{@name body}` colours the body with
   the theme palette's named colour `name`, resolved at render time
   against the caller-supplied palette (an unknown name resolves to the
-  palette's `ink`). Distinct from the `{.name body}` class / CSS
+  palette's `ink`); `@paper`, `@ink`, and `@accent` address the
+  palette's anchors. Distinct from the `{.name body}` class / CSS
   colour-keyword fallback, which still leaves unknown names unstyled.
 
 - **Source spans.** `parse_with_spans` returns a `Parsed` — the event

@@ -63,8 +63,9 @@ pub enum Selector {
     /// and class entries can share one map without colliding.
     HashName(String),
     /// `@name` — the theme palette's named colour `name`, resolved at
-    /// render time against the caller-supplied palette. An unknown
-    /// name resolves to the palette's `ink`.
+    /// render time against the caller-supplied palette. `@paper`,
+    /// `@ink`, and `@accent` address the palette's anchors; any other
+    /// unknown name resolves to the palette's `ink`.
     PaletteName(String),
 }
 

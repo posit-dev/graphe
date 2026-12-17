@@ -358,9 +358,17 @@ impl Cascade {
                 .lookup_class(name, sheet)
                 .unwrap_or_else(StyleDelta::empty),
             // A palette name defers to the caller's palette at resolve
-            // time; an unknown name lands on `ink` there.
+            // time; an unknown name lands on `ink` there. The anchors
+            // map to their dedicated variants — they aren't entries in
+            // the palette's `named` map, so a plain `Named` lookup
+            // would mis-resolve `paper` / `accent` to `ink`.
             Selector::PaletteName(name) => StyleDelta {
-                color: Some(ThemeColor::Named(name.clone())),
+                color: Some(match name.as_str() {
+                    "paper" => ThemeColor::Paper,
+                    "ink" => ThemeColor::Ink,
+                    "accent" => ThemeColor::Accent,
+                    _ => ThemeColor::Named(name.clone()),
+                }),
                 ..StyleDelta::empty()
             },
         };
