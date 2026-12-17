@@ -357,6 +357,12 @@ impl Cascade {
             Selector::HashName(name) => self
                 .lookup_class(name, sheet)
                 .unwrap_or_else(StyleDelta::empty),
+            // A palette name defers to the caller's palette at resolve
+            // time; an unknown name lands on `ink` there.
+            Selector::PaletteName(name) => StyleDelta {
+                color: Some(ThemeColor::Named(name.clone())),
+                ..StyleDelta::empty()
+            },
         };
         self.push_resolved(&delta, mark);
     }

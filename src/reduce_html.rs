@@ -555,6 +555,17 @@ mod tests {
     }
 
     #[test]
+    fn palette_name_span_resolves_against_the_palette() {
+        let (_html, css) = html_ok("{@strip_text warm}");
+        let palette = Palette::default();
+        let c = agalma::palette::ThemeColor::Named("strip_text".to_string())
+            .resolve(&palette)
+            .to_rgba8();
+        let want = format!("color:#{:02x}{:02x}{:02x}", c.r, c.g, c.b);
+        assert!(css.contains(&want), "expected {want} in {css}");
+    }
+
+    #[test]
     fn selector_names_ride_alongside_generated_classes() {
         let (html, _) = html_ok("{.steelblue cool}");
         assert!(html.contains("class=\"gr1 steelblue\""), "got {html}");

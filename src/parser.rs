@@ -62,6 +62,10 @@ pub enum Selector {
     /// in the id namespace. The payload keeps the leading `#`, so id
     /// and class entries can share one map without colliding.
     HashName(String),
+    /// `@name` — the theme palette's named colour `name`, resolved at
+    /// render time against the caller-supplied palette. An unknown
+    /// name resolves to the palette's `ink`.
+    PaletteName(String),
 }
 
 /// Enriched event yielded by [`parse`]. Combines pulldown-cmark's
@@ -894,6 +898,12 @@ fn classify_selector(token: &str) -> Option<Selector> {
         }
         return None;
     }
+    if let Some(rest) = token.strip_prefix('@') {
+        if is_valid_class_name(rest) {
+            return Some(Selector::PaletteName(rest.to_string()));
+        }
+        return None;
+    }
     if let Some(rest) = token.strip_prefix('.') {
         // `.17` → numeric size; `.red` → class / colour name.
         // A dotted numeric literal has all-ASCII-digit characters.
@@ -1460,6 +1470,31 @@ mod tests {
         );
         assert_eq!(slice_of(|e| matches!(e, RichEvent::SpanEnd)), "}");
         assert_eq!(text_slices(src), ["x ", "body", " y"]);
+    }
+
+    #[test]
+    fn at_sigil_parses_as_palette_name() {
+        let p = parse_with_spans("{@strip_text x}");
+        let i = p
+            .events
+            .iter()
+            .position(|e| matches!(e, RichEvent::SpanStart { .. }))
+            .expect("span start");
+        assert_eq!(
+            p.events[i],
+            RichEvent::SpanStart {
+                selector: Selector::PaletteName("strip_text".to_string())
+            }
+        );
+    }
+
+    #[test]
+    fn invalid_at_sigil_degrades_to_literal_text() {
+        let ev = parse_ok("{@ x}");
+        assert!(ev
+            .iter()
+            .any(|e| matches!(e, RichEvent::Text(t) if t.contains("{@"))));
+        assert!(!ev.iter().any(|e| matches!(e, RichEvent::SpanStart { .. })));
     }
 
     #[test]

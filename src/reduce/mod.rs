@@ -747,6 +747,15 @@ mod tests {
     }
 
     #[test]
+    fn palette_name_span_defers_to_the_palette() {
+        let r = reduce_ok("{@strip_text warm}");
+        assert_eq!(
+            run_for(&r, "warm").style.color,
+            Some(ThemeColor::Named("strip_text".to_string()))
+        );
+    }
+
+    #[test]
     fn size_selector_sets_an_absolute_size() {
         let r = reduce_ok("{.17 x}");
         assert!((run_for(&r, "x").style.size_pt - 17.0).abs() < 1e-6);
