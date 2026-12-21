@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-21
 
 ### Added
 
@@ -15,7 +15,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   palette's `ink`); `@paper`, `@ink`, and `@accent` address the
   palette's anchors. Distinct from the `{.name body}` class / CSS
   colour-keyword fallback, which still leaves unknown names unstyled.
-
 - **Source spans.** `parse_with_spans` returns a `Parsed` — the event
   stream plus each event's byte range in the markdown source — and
   `reduce_with_spans` threads those ranges into the new
